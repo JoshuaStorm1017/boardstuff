@@ -1,0 +1,319 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* ------------------------------------------------------------------ */
+/* Semantic tokens — warm paper by day, deep ink by night.            */
+/* ------------------------------------------------------------------ */
+
+:root {
+  --bg: #f4f1e9;
+  --bg-wash: #ece8dc;
+  --surface: #fffdf7;
+  --surface-2: #f8f5ec;
+  --column: #ebe6d8;
+  --ink: #22242b;
+  --ink-soft: #565862;
+  --ink-faint: #8b8a80;
+  --line: #ddd7c6;
+  --line-strong: #c9c2ad;
+  --accent: #d9480f;
+  --accent-strong: #bf3d0a;
+  --accent-soft: #f9e2d4;
+  --accent-ink: #ffffff;
+  --danger: #c92a2a;
+  --warn: #e8a30c;
+  --ok: #2f9e44;
+  --overlay: rgba(34, 30, 22, 0.45);
+  --card-shadow: 0 1px 2px rgba(60, 50, 30, 0.08), 0 2px 8px rgba(60, 50, 30, 0.06);
+  --card-shadow-lift: 0 4px 10px rgba(60, 50, 30, 0.14), 0 14px 34px rgba(60, 50, 30, 0.16);
+}
+
+[data-theme="dark"] {
+  --bg: #14161b;
+  --bg-wash: #181b21;
+  --surface: #21242c;
+  --surface-2: #272b34;
+  --column: #1b1e25;
+  --ink: #ebe8e0;
+  --ink-soft: #b5b2a8;
+  --ink-faint: #807e75;
+  --line: #2e323c;
+  --line-strong: #3d424e;
+  --accent: #ff7a3d;
+  --accent-strong: #ff8f5b;
+  --accent-soft: #3b2316;
+  --accent-ink: #1c0e06;
+  --danger: #ff6b6b;
+  --warn: #ffc94d;
+  --ok: #69cc7e;
+  --overlay: rgba(5, 6, 9, 0.62);
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 2px 10px rgba(0, 0, 0, 0.3);
+  --card-shadow-lift: 0 4px 12px rgba(0, 0, 0, 0.5), 0 16px 40px rgba(0, 0, 0, 0.5);
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-bg-wash: var(--bg-wash);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-column: var(--column);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-ink-faint: var(--ink-faint);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-ink: var(--accent-ink);
+  --color-danger: var(--danger);
+  --color-warn: var(--warn);
+  --color-ok: var(--ok);
+
+  --font-display: "Bricolage Grotesque Variable", "Bricolage Grotesque", ui-sans-serif, sans-serif;
+  --font-sans: "Albert Sans Variable", "Albert Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+/* ------------------------------------------------------------------ */
+/* Base                                                                */
+/* ------------------------------------------------------------------ */
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+::selection {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Grain texture for gradient surfaces (board tiles, board header). */
+.grain {
+  position: relative;
+  isolation: isolate;
+}
+.grain::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0.5;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+}
+
+/* Slim, theme-aware scrollbars (the board canvas scrolls a lot). */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+*::-webkit-scrollbar {
+  height: 10px;
+  width: 10px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ------------------------------------------------------------------ */
+/* Entry animations                                                    */
+/* ------------------------------------------------------------------ */
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.rise-in {
+  animation: rise-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.pop-in {
+  animation: pop-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.fade-in {
+  animation: fade-in 160ms ease both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rise-in,
+  .pop-in,
+  .fade-in {
+    animation: none;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* WIP limit exceeded — hazard stripes along the column top. */
+.wip-exceeded {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--danger) 0 8px,
+    transparent 8px 16px
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Rendered markdown (card descriptions)                               */
+/* ------------------------------------------------------------------ */
+
+.md {
+  font-size: 0.9rem;
+  line-height: 1.65;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.md > * + * {
+  margin-top: 0.6em;
+}
+.md h1,
+.md h2,
+.md h3 {
+  font-family: var(--font-display);
+  font-weight: 640;
+  line-height: 1.25;
+  margin-top: 1em;
+}
+.md h1 {
+  font-size: 1.25rem;
+}
+.md h2 {
+  font-size: 1.1rem;
+}
+.md h3 {
+  font-size: 1rem;
+}
+.md a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.md code {
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+}
+.md pre {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.75em 0.9em;
+  overflow-x: auto;
+}
+.md pre code {
+  background: none;
+  border: none;
+  padding: 0;
+}
+.md ul,
+.md ol {
+  padding-left: 1.4em;
+}
+.md ul {
+  list-style: disc;
+}
+.md ol {
+  list-style: decimal;
+}
+.md ul.md-tasks {
+  list-style: none;
+  padding-left: 0.2em;
+}
+.md li.md-task {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5em;
+}
+.md .md-checkbox {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1em;
+  height: 1em;
+  font-size: 0.8em;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 4px;
+  transform: translateY(0.15em);
+  color: var(--accent-ink);
+}
+.md .md-task-done .md-checkbox {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.md .md-task-done {
+  color: var(--ink-faint);
+  text-decoration: line-through;
+}
+.md blockquote {
+  border-left: 3px solid var(--accent);
+  padding-left: 0.9em;
+  color: var(--ink-soft);
+}
+.md blockquote > * + * {
+  margin-top: 0.4em;
+}
+.md hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 1em 0;
+}

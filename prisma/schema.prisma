@@ -1,0 +1,119 @@
+// BoardStuff — local-first SQLite schema.
+// The database URL is hardcoded on purpose: zero credentials, zero env files.
+// Your boards live in prisma/dev.db on your own machine.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+model Board {
+  id         String     @id @default(cuid())
+  name       String
+  emoji      String?
+  gradient   String     @default("dusk")
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+  lists      List[]
+  labels     Label[]
+  activities Activity[]
+}
+
+model List {
+  id        String   @id @default(cuid())
+  boardId   String
+  board     Board    @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  name      String
+  position  Float
+  wipLimit  Int?
+  archived  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  cards     Card[]
+
+  @@index([boardId, position])
+}
+
+model Card {
+  id          String      @id @default(cuid())
+  listId      String
+  list        List        @relation(fields: [listId], references: [id], onDelete: Cascade)
+  title       String
+  description String      @default("")
+  position    Float
+  dueDate     DateTime?
+  coverColor  String?
+  coverImage  String?
+  archived    Boolean     @default(false)
+  isTemplate  Boolean     @default(false)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  labels      CardLabel[]
+  checklists  Checklist[]
+  activities  Activity[]
+
+  @@index([listId, position])
+}
+
+model Label {
+  id        String      @id @default(cuid())
+  boardId   String
+  board     Board       @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  name      String
+  color     String
+  createdAt DateTime    @default(now())
+  cards     CardLabel[]
+
+  @@index([boardId])
+}
+
+model CardLabel {
+  cardId  String
+  card    Card   @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  labelId String
+  label   Label  @relation(fields: [labelId], references: [id], onDelete: Cascade)
+
+  @@id([cardId, labelId])
+}
+
+model Checklist {
+  id        String          @id @default(cuid())
+  cardId    String
+  card      Card            @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  title     String
+  position  Float
+  createdAt DateTime        @default(now())
+  items     ChecklistItem[]
+
+  @@index([cardId, position])
+}
+
+model ChecklistItem {
+  id          String    @id @default(cuid())
+  checklistId String
+  checklist   Checklist @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  text        String
+  done        Boolean   @default(false)
+  position    Float
+  createdAt   DateTime  @default(now())
+
+  @@index([checklistId, position])
+}
+
+model Activity {
+  id        String   @id @default(cuid())
+  boardId   String
+  board     Board    @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  cardId    String?
+  card      Card?    @relation(fields: [cardId], references: [id], onDelete: SetNull)
+  type      String
+  message   String
+  createdAt DateTime @default(now())
+
+  @@index([boardId, createdAt])
+  @@index([cardId, createdAt])
+}

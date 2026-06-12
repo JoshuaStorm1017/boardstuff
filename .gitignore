@@ -1,0 +1,26 @@
+# dependencies
+node_modules/
+
+# next.js
+.next/
+out/
+next-env.d.ts
+
+# database (local-first — your data stays on your box, not in git)
+*.db
+*.db-journal
+*.sqlite
+*.sqlite-journal
+prisma/dev.db*
+
+# uploads (card cover images)
+data/uploads/
+
+# env
+.env
+.env*
+
+# misc
+.DS_Store
+coverage/
+*.tsbuildinfo
