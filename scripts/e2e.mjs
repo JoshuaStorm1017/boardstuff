@@ -1,27 +1,32 @@
-/**
- * BoardStuff end-to-end acceptance script.
+/*
+ * BoardStuff end-to-end acceptance run against the live dev server (port 3106).
  *
- * Drives the REAL HTTP API of a running dev server (port 3106) through the
- * spec's acceptance flow: board/list/card creation, heavy reorder +
- * cross-list move sequences (with position verification after every step),
- * labels / due dates / checklists, overdue flagging, search, export → wipe →
- * import → exact round-trip, and Markdown/CSV export shape.
+ * Drives the REAL HTTP API through the SPEC's acceptance flow:
+ *   create board/lists/cards -> heavy reorder + cross-list move sequences with
+ *   position verification after every step -> CONCURRENT moves (the classic
+ *   fractional-ordering race) -> labels / due dates / checklists -> overdue
+ *   flagging -> search -> filter combinations -> WIP / archive+restore / copy /
+ *   templates / move-all -> activity feed -> export JSON -> wipe -> import ->
+ *   EXACT round-trip -> Markdown/CSV export shape -> import validation.
  *
- * Run:  npm run dev   (in another terminal)
- *       npx tsx scripts/e2e.ts
+ * Pure JS, zero build step — matches the "Stuff" suite house convention
+ * (scripts/e2e.mjs, run via `npm run e2e`). The few pure helpers it needs
+ * (dueStatus / isDueThisWeek / cardMatchesFilters) are inlined below so the
+ * script has no dependency on the TypeScript sources.
+ *
+ * Run against a freshly seeded database:
+ *   npm run setup    # fresh SQLite db + demo seed
+ *   npm run dev      # in another terminal (port 3106)
+ *   npm run e2e
  */
 
-import { dueStatus } from "../src/lib/dates";
-import { cardMatchesFilters, EMPTY_FILTERS } from "../src/lib/filters";
-import type { BoardDTO, CardDTO, ListDTO } from "../src/lib/types";
-
-const BASE = process.env.BASE_URL ?? "http://localhost:3106";
+const BASE = process.env.BASE_URL || process.env.E2E_BASE_URL || "http://localhost:3106";
 
 let passed = 0;
 let failed = 0;
-const failures: string[] = [];
+const failures = [];
 
-function check(name: string, cond: boolean, detail?: string) {
+function check(name, cond, detail) {
   if (cond) {
     passed++;
   } else {
@@ -31,44 +36,108 @@ function check(name: string, cond: boolean, detail?: string) {
   }
 }
 
-async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<{ status: number; data: T }> {
+/* ------------------------- inlined pure helpers ------------------------- */
+// Mirror of src/lib/dates.ts + src/lib/filters.ts so the runner is standalone.
+
+const DUE_SOON_HOURS = 48;
+
+function dueStatus(due, now = new Date()) {
+  if (!due) return "none";
+  const d = typeof due === "string" ? new Date(due) : due;
+  if (Number.isNaN(d.getTime())) return "none";
+  const diffMs = d.getTime() - now.getTime();
+  if (diffMs < 0) return "overdue";
+  if (diffMs <= DUE_SOON_HOURS * 3600 * 1000) return "due-soon";
+  return "scheduled";
+}
+
+function startOfWeek(now) {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  const day = d.getDay();
+  const diff = day === 0 ? 6 : day - 1; // Monday start
+  d.setDate(d.getDate() - diff);
+  return d;
+}
+
+function isDueThisWeek(due, now = new Date()) {
+  if (!due) return false;
+  const d = typeof due === "string" ? new Date(due) : due;
+  if (Number.isNaN(d.getTime())) return false;
+  const start = startOfWeek(now);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 7);
+  return d.getTime() >= start.getTime() && d.getTime() < end.getTime();
+}
+
+function cardMatchesFilters(card, f, now = new Date()) {
+  const labelIds = f.labelIds || [];
+  if (labelIds.length > 0 && !labelIds.some((id) => card.labelIds.includes(id))) return false;
+  if (f.due === "overdue" && dueStatus(card.dueDate, now) !== "overdue") return false;
+  if (f.due === "week" && !isDueThisWeek(card.dueDate, now)) return false;
+  if (f.due === "scheduled" && !card.dueDate) return false;
+  if (f.due === "none" && card.dueDate) return false;
+  const text = (f.text || "").trim().toLowerCase();
+  if (
+    text !== "" &&
+    !card.title.toLowerCase().includes(text) &&
+    !card.description.toLowerCase().includes(text)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+const EMPTY_FILTERS = { labelIds: [], due: "any", text: "" };
+
+/* ------------------------------ http helpers ----------------------------- */
+
+async function api(method, path, body) {
   const res = await fetch(`${BASE}${path}`, {
     method,
     headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const text = await res.text();
-  let data: unknown = null;
+  let data = null;
   try {
     data = JSON.parse(text);
   } catch {
     data = text;
   }
-  return { status: res.status, data: data as T };
+  return { status: res.status, data };
 }
 
-async function getBoard(id: string): Promise<BoardDTO> {
-  const { status, data } = await api<BoardDTO>("GET", `/api/boards/${id}`);
+async function getBoard(id) {
+  const { status, data } = await api("GET", `/api/boards/${id}`);
   if (status !== 200) throw new Error(`GET board ${id} -> ${status}`);
   return data;
 }
 
-function visibleTitles(board: BoardDTO, listId: string): string[] {
-  const list = board.lists.find((l) => l.id === listId)!;
-  return list.cards.filter((c) => !c.archived && !c.isTemplate).map((c) => c.title);
+function visibleCards(board, listId) {
+  const list = board.lists.find((l) => l.id === listId);
+  return list.cards.filter((c) => !c.archived && !c.isTemplate);
 }
 
-function assertAscendingPositions(board: BoardDTO, label: string) {
+function visibleTitles(board, listId) {
+  return visibleCards(board, listId).map((c) => c.title);
+}
+
+function assertAscendingPositions(board, label) {
   for (const list of board.lists) {
     const pos = list.cards.map((c) => c.position);
     for (let i = 1; i < pos.length; i++) {
-      check(`${label}: positions strictly ascending in "${list.name}"`, pos[i] > pos[i - 1], `${pos[i - 1]} !< ${pos[i]}`);
+      check(
+        `${label}: positions strictly ascending in "${list.name}"`,
+        pos[i] > pos[i - 1],
+        `${pos[i - 1]} !< ${pos[i]}`
+      );
       if (!(pos[i] > pos[i - 1])) return;
     }
   }
 }
 
-async function moveCard(cardId: string, toListId: string, toIndex: number) {
+async function moveCard(cardId, toListId, toIndex) {
   const { status } = await api("POST", `/api/cards/${cardId}/move`, { toListId, toIndex });
   check("move card returns 200", status === 200, `got ${status}`);
 }
@@ -78,7 +147,7 @@ async function main() {
 
   /* ---------------------- 1. create board / lists / cards ---------------------- */
   console.log("1. Create board, lists, cards");
-  const created = await api<{ id: string }>("POST", "/api/boards", {
+  const created = await api("POST", "/api/boards", {
     name: "E2E Test Board",
     gradient: "tide",
     emoji: "🧪",
@@ -87,22 +156,22 @@ async function main() {
   check("create board 201", created.status === 201);
   const boardId = created.data.id;
 
-  const listIds: string[] = [];
+  const listIds = [];
   for (const name of ["Alpha", "Beta", "Gamma"]) {
-    const r = await api<ListDTO>("POST", `/api/boards/${boardId}/lists`, { name });
+    const r = await api("POST", `/api/boards/${boardId}/lists`, { name });
     check(`create list ${name} 201`, r.status === 201);
     listIds.push(r.data.id);
   }
   const [alpha, beta, gamma] = listIds;
 
-  const cardIds: Record<string, string> = {};
+  const cardIds = {};
   for (const t of ["A1", "A2", "A3", "A4", "A5"]) {
-    const r = await api<CardDTO>("POST", `/api/lists/${alpha}/cards`, { title: t });
+    const r = await api("POST", `/api/lists/${alpha}/cards`, { title: t });
     check(`create card ${t} 201`, r.status === 201);
     cardIds[t] = r.data.id;
   }
   for (const t of ["B1", "B2", "B3"]) {
-    const r = await api<CardDTO>("POST", `/api/lists/${beta}/cards`, { title: t });
+    const r = await api("POST", `/api/lists/${beta}/cards`, { title: t });
     check(`create card ${t} 201`, r.status === 201);
     cardIds[t] = r.data.id;
   }
@@ -122,12 +191,12 @@ async function main() {
   /* ----------------- 2. heavy same-list reorders (edge cases) ----------------- */
   console.log("2. Same-list reorder edge cases");
 
-  // Move down: A1 (idx 0) to idx 2 → A2 A3 A1 A4 A5
+  // Move down: A1 (idx 0) to idx 2 -> A2 A3 A1 A4 A5
   await moveCard(cardIds.A1, alpha, 2);
   b = await getBoard(boardId);
   check("move down lands correctly", JSON.stringify(visibleTitles(b, alpha)) === JSON.stringify(["A2", "A3", "A1", "A4", "A5"]), visibleTitles(b, alpha).join(","));
 
-  // Move up: A5 (idx 4) to idx 0 → A5 A2 A3 A1 A4
+  // Move up: A5 (idx 4) to idx 0 -> A5 A2 A3 A1 A4
   await moveCard(cardIds.A5, alpha, 0);
   b = await getBoard(boardId);
   check("move to head lands correctly", JSON.stringify(visibleTitles(b, alpha)) === JSON.stringify(["A5", "A2", "A3", "A1", "A4"]));
@@ -162,7 +231,7 @@ async function main() {
   b = await getBoard(boardId);
   check("order correct after 60 head moves", JSON.stringify(visibleTitles(b, alpha)) === JSON.stringify(expected), visibleTitles(b, alpha).join(","));
   assertAscendingPositions(b, "after head-move torture");
-  const headPos = b.lists.find((l) => l.id === alpha)!.cards[0].position;
+  const headPos = b.lists.find((l) => l.id === alpha).cards[0].position;
   check("head position healthy after rebalance (not microscopic)", headPos > 1e-6, String(headPos));
 
   // Same-slot squeeze: repeatedly move a card to index 2
@@ -193,13 +262,13 @@ async function main() {
   check("source list shrank", visibleTitles(b, alpha).length === 3);
 
   // Ping-pong torture: 50 random cross-list moves, tracking expected state
-  const sim: Record<string, string[]> = {
+  const sim = {
     [alpha]: visibleTitles(b, alpha),
     [beta]: visibleTitles(b, beta),
     [gamma]: visibleTitles(b, gamma),
   };
   let rng = 1234567;
-  const rand = (n: number) => {
+  const rand = (n) => {
     rng = (rng * 1103515245 + 12345) % 2147483648;
     return rng % n;
   };
@@ -230,6 +299,56 @@ async function main() {
   const totalCards = ids.reduce((n, id) => n + visibleTitles(b, id).length, 0);
   check("no cards lost or duplicated", totalCards === 8, String(totalCards));
 
+  /* ------------------- 4b. CONCURRENT moves (the classic race) ---------------- */
+  // Fractional/rank ordering's signature bug is two simultaneous moves reading
+  // the same sequence and writing colliding positions. We fire many moves with
+  // NO await between them (Promise.all) and assert: every card survives exactly
+  // once, every list stays strictly ascending, and no two positions collide.
+  console.log("4b. Concurrent moves — race-condition / position-collision guard");
+
+  function integrity(board, label) {
+    const all = [];
+    let collisions = 0;
+    let nonAscending = 0;
+    for (const l of board.lists) {
+      const cards = l.cards.filter((c) => !c.archived && !c.isTemplate);
+      for (const c of cards) all.push(c.id);
+      const pos = cards.map((c) => c.position);
+      for (let i = 1; i < pos.length; i++) {
+        if (pos[i] === pos[i - 1]) collisions++;
+        if (pos[i] <= pos[i - 1]) nonAscending++;
+      }
+    }
+    const unique = new Set(all);
+    check(`${label}: no card lost or duplicated`, all.length === 8 && unique.size === 8, `${all.length} cards, ${unique.size} unique`);
+    check(`${label}: no two positions collide`, collisions === 0, `${collisions} collisions`);
+    check(`${label}: every list strictly ascending`, nonAscending === 0, `${nonAscending} bad adjacencies`);
+  }
+
+  // Round A: 8 cards, each fired at a random (list, index) simultaneously.
+  const allCardIdsNow = ids.flatMap((id) => visibleCards(b, id).map((c) => c.id));
+  let crng = 424242;
+  const crand = (n) => {
+    crng = (crng * 1103515245 + 12345) % 2147483648;
+    return crng % n;
+  };
+  const burst = allCardIdsNow.map((cid) =>
+    api("POST", `/api/cards/${cid}/move`, { toListId: ids[crand(3)], toIndex: crand(5) })
+  );
+  const burstResults = await Promise.all(burst);
+  check("all concurrent moves returned 200", burstResults.every((r) => r.status === 200), burstResults.map((r) => r.status).join(","));
+  b = await getBoard(boardId);
+  integrity(b, "after concurrent burst");
+
+  // Round B: worst case — every card races to the SAME slot (head of Alpha) at once, repeated.
+  for (let round = 0; round < 6; round++) {
+    const cards = ids.flatMap((id) => visibleCards(b, id).map((c) => c.id));
+    await Promise.all(cards.map((cid) => api("POST", `/api/cards/${cid}/move`, { toListId: alpha, toIndex: 0 })));
+    b = await getBoard(boardId);
+  }
+  integrity(b, "after 6x concurrent same-slot pile-up");
+  assertAscendingPositions(b, "after concurrent moves");
+
   /* ----------------------------- 5. list reorder ------------------------------ */
   console.log("5. List reorder");
   await api("POST", `/api/lists/${gamma}/move`, { toIndex: 0 });
@@ -241,15 +360,15 @@ async function main() {
 
   /* -------------------- 6. labels / due dates / checklists -------------------- */
   console.log("6. Labels, due dates, checklists");
-  const label1 = await api<{ id: string }>("POST", `/api/boards/${boardId}/labels`, { name: "Urgent", color: "red" });
-  const label2 = await api<{ id: string }>("POST", `/api/boards/${boardId}/labels`, { name: "Later", color: "blue" });
+  const label1 = await api("POST", `/api/boards/${boardId}/labels`, { name: "Urgent", color: "red" });
+  const label2 = await api("POST", `/api/boards/${boardId}/labels`, { name: "Later", color: "blue" });
   check("labels created", label1.status === 201 && label2.status === 201);
   const badLabel = await api("POST", `/api/boards/${boardId}/labels`, { name: "x", color: "neon" });
   check("unknown label color rejected", badLabel.status === 400);
 
   const target = cardIds.A1;
   const past = new Date(Date.now() - 36 * 3600 * 1000).toISOString();
-  const patch = await api<CardDTO>("PATCH", `/api/cards/${target}`, {
+  const patch = await api("PATCH", `/api/cards/${target}`, {
     labelIds: [label1.data.id, label2.data.id],
     dueDate: past,
     description: "# Heading\n\nSome **bold** text for search: zanzibar-marker",
@@ -260,30 +379,30 @@ async function main() {
   check("OVERDUE flags correctly", dueStatus(patch.data.dueDate) === "overdue");
 
   const soon = new Date(Date.now() + 12 * 3600 * 1000).toISOString();
-  const patch2 = await api<CardDTO>("PATCH", `/api/cards/${cardIds.A2}`, { dueDate: soon });
+  const patch2 = await api("PATCH", `/api/cards/${cardIds.A2}`, { dueDate: soon });
   check("due-soon flags correctly", dueStatus(patch2.data.dueDate) === "due-soon");
 
   const wrongLabel = await api("PATCH", `/api/cards/${target}`, { labelIds: ["not-a-label"] });
   check("foreign label rejected", wrongLabel.status === 400);
 
-  const cl = await api<{ id: string }>("POST", `/api/cards/${target}/checklists`, { title: "Steps" });
+  const cl = await api("POST", `/api/cards/${target}/checklists`, { title: "Steps" });
   check("checklist created", cl.status === 201);
-  const it1 = await api<{ id: string }>("POST", `/api/checklists/${cl.data.id}/items`, { text: "step one" });
-  const it2 = await api<{ id: string }>("POST", `/api/checklists/${cl.data.id}/items`, { text: "step two" });
+  const it1 = await api("POST", `/api/checklists/${cl.data.id}/items`, { text: "step one" });
+  const it2 = await api("POST", `/api/checklists/${cl.data.id}/items`, { text: "step two" });
   check("items created", it1.status === 201 && it2.status === 201);
   await api("PATCH", `/api/checklist-items/${it1.data.id}`, { done: true });
-  const cardFull = await api<CardDTO>("GET", `/api/cards/${target}`);
+  const cardFull = await api("GET", `/api/cards/${target}`);
   const checklist = cardFull.data.checklists.find((c) => c.id === cl.data.id);
   check("checklist persisted with items in order", checklist?.items.map((i) => i.text).join(",") === "step one,step two");
   check("item toggle persisted", checklist?.items[0].done === true && checklist?.items[1].done === false);
 
   /* --------------------------------- 7. search -------------------------------- */
   console.log("7. Search");
-  const s1 = await api<Array<{ kind: string; id: string }>>("GET", `/api/search?q=zanzibar-marker`);
+  const s1 = await api("GET", `/api/search?q=zanzibar-marker`);
   check("search finds card by description text", s1.data.some((r) => r.kind === "card" && r.id === target));
-  const s2 = await api<Array<{ kind: string; name?: string }>>("GET", `/api/search?q=E2E Test`);
+  const s2 = await api("GET", `/api/search?q=E2E Test`);
   check("search finds board by name", s2.data.some((r) => r.kind === "board"));
-  const s3 = await api<unknown[]>("GET", `/api/search?q=`);
+  const s3 = await api("GET", `/api/search?q=`);
   check("empty query returns empty array", Array.isArray(s3.data) && s3.data.length === 0);
 
   /* ------------------------------- 8. filters --------------------------------- */
@@ -303,7 +422,7 @@ async function main() {
 
   /* ------------------- 9. WIP limit, archive & restore, copy ------------------- */
   console.log("9. WIP limits, archive/restore, copy, templates, move-all");
-  const wip = await api<ListDTO>("PATCH", `/api/lists/${alpha}`, { wipLimit: 2 });
+  const wip = await api("PATCH", `/api/lists/${alpha}`, { wipLimit: 2 });
   check("wip limit set", wip.status === 200 && wip.data.wipLimit === 2);
   const badWip = await api("PATCH", `/api/lists/${alpha}`, { wipLimit: 0 });
   check("wip limit 0 rejected", badWip.status === 400);
@@ -328,26 +447,26 @@ async function main() {
   check("list restored", b.lists.find((l) => l.id === gamma)?.archived === false);
 
   // Copy card (deep)
-  const copy = await api<CardDTO>("POST", `/api/cards/${target}/copy`, {});
+  const copy = await api("POST", `/api/cards/${target}/copy`, {});
   check("copy card 201", copy.status === 201);
   check("copy is deep (labels + checklists + due)", copy.data.labelIds.length === 2 && copy.data.checklists.length === 1 && copy.data.checklists[0].items.length === 2 && copy.data.dueDate === past);
   check("copy item done state preserved", copy.data.checklists[0].items[0].done === true);
 
   // Template flow
   await api("PATCH", `/api/cards/${cardIds.A4}/`, { isTemplate: true });
-  const tpl = await api<CardDTO[]>("GET", `/api/templates?boardId=${boardId}`);
+  const tpl = await api("GET", `/api/templates?boardId=${boardId}`);
   check("template listed", tpl.data.some((c) => c.id === cardIds.A4));
-  const fromTpl = await api<CardDTO>("POST", `/api/lists/${beta}/cards`, { title: "From template", templateId: cardIds.A4 });
+  const fromTpl = await api("POST", `/api/lists/${beta}/cards`, { title: "From template", templateId: cardIds.A4 });
   check("create from template 201", fromTpl.status === 201);
   b = await getBoard(boardId);
   check("template card not in visible titles", !visibleTitles(b, alpha).includes("A4") && !visibleTitles(b, beta).includes("A4"));
 
   // Copy list
-  const listCopy = await api<ListDTO>("POST", `/api/lists/${beta}/copy`, {});
+  const listCopy = await api("POST", `/api/lists/${beta}/copy`, {});
   check("copy list 201", listCopy.status === 201);
   b = await getBoard(boardId);
   const copiedList = b.lists.find((l) => l.id === listCopy.data.id);
-  const betaList = b.lists.find((l) => l.id === beta)!;
+  const betaList = b.lists.find((l) => l.id === beta);
   check(
     "copied list has same visible card titles",
     JSON.stringify(copiedList?.cards.filter((c) => !c.archived && !c.isTemplate).map((c) => c.title)) ===
@@ -357,7 +476,7 @@ async function main() {
   // Move all cards
   const before = visibleTitles(b, alpha);
   const gammaBefore = visibleTitles(b, gamma);
-  const mv = await api<{ moved: number }>("POST", `/api/lists/${alpha}/move-cards`, { targetListId: gamma });
+  const mv = await api("POST", `/api/lists/${alpha}/move-cards`, { targetListId: gamma });
   check("move-all moved correct count", mv.data.moved === before.length, String(mv.data.moved));
   b = await getBoard(boardId);
   check("source empty after move-all", visibleTitles(b, alpha).length === 0);
@@ -366,7 +485,7 @@ async function main() {
 
   /* --------------------------- 10. activity feed ------------------------------ */
   console.log("10. Activity feed");
-  const act = await api<Array<{ type: string; message: string }>>("GET", `/api/boards/${boardId}/activity?limit=200`);
+  const act = await api("GET", `/api/boards/${boardId}/activity?limit=200`);
   check("activity has entries", act.data.length > 10);
   check("activity logged card moves", act.data.some((a) => a.type === "card.moved"));
   check("activity logged creations", act.data.some((a) => a.type === "card.created"));
@@ -376,26 +495,26 @@ async function main() {
   console.log("11. Export JSON → delete board → import → re-export must be identical");
   const exp1 = await fetch(`${BASE}/api/boards/${boardId}/export?format=json`);
   check("export json 200", exp1.status === 200);
-  const doc1 = (await exp1.json()) as { exportedAt: string; board: unknown };
+  const doc1 = await exp1.json();
 
   const del = await api("DELETE", `/api/boards/${boardId}`);
   check("board deleted (wiped)", del.status === 200);
   const gone = await api("GET", `/api/boards/${boardId}`);
   check("board really gone", gone.status === 404);
 
-  const imp = await api<{ id: string }>("POST", "/api/import", doc1);
+  const imp = await api("POST", "/api/import", doc1);
   check("import 201", imp.status === 201);
   const newBoardId = imp.data.id;
 
   const exp2 = await fetch(`${BASE}/api/boards/${newBoardId}/export?format=json`);
-  const doc2 = (await exp2.json()) as { exportedAt: string; board: unknown };
+  const doc2 = await exp2.json();
 
   const norm1 = JSON.stringify({ ...doc1, exportedAt: null });
   // The import logs one extra "board.imported" activity — strip activities
   // added after the original export time for the strict comparison, then
   // verify content equality of everything else AND of the original activities.
-  const board2 = doc2.board as { activities: Array<{ type: string }> };
-  const board1 = doc1.board as { activities: Array<{ type: string }> };
+  const board2 = doc2.board;
+  const board1 = doc1.board;
   const extra = board2.activities.filter((a) => a.type === "board.imported");
   check("import added exactly one board.imported activity", extra.length === 1);
   const board2Stripped = { ...board2, activities: board2.activities.filter((a) => a.type !== "board.imported") };

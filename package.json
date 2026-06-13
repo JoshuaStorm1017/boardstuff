@@ -11,6 +11,7 @@
     "setup": "prisma db push && tsx prisma/seed.ts",
     "seed": "tsx prisma/seed.ts",
     "test": "vitest run",
+    "e2e": "node scripts/e2e.mjs",
     "postinstall": "prisma generate"
   },
   "dependencies": {
